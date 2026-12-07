@@ -4,6 +4,7 @@ import (
 	"github.com/red-hat-storage/odf-cli/cmd/odf/benchmark"
 	"github.com/red-hat-storage/odf-cli/cmd/odf/ceph"
 	"github.com/red-hat-storage/odf-cli/cmd/odf/dr"
+	"github.com/red-hat-storage/odf-cli/cmd/odf/fastdiff"
 	"github.com/red-hat-storage/odf-cli/cmd/odf/get"
 	"github.com/red-hat-storage/odf-cli/cmd/odf/maintenance"
 	"github.com/red-hat-storage/odf-cli/cmd/odf/multus"
@@ -42,5 +43,6 @@ func addcommands() {
 		dr.DrCmd,
 		benchmark.BenchmarkCmd,
 		noobaa.NoobaaCmd,
+		fastdiff.FastDiffCmd,
 	)
 }

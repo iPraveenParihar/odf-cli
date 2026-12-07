@@ -25,6 +25,9 @@ The ODF CLI tool provides configuration and troubleshooting commands for OpenShi
 - `odf subvolume`:
   - `ls`: Display all the subvolumes
   - `delete <subvolume> <filesystem> <subvolumegroup>`: Deletes the stale subvolumes
+- `odf fast-diff`: [Enable the RBD features](docs/fast-diff.md) `exclusive-lock`, `object-map` and `fast-diff` on older PVC images
+  - `ls`: List RBD PVCs whose image is missing the features and whether they are in use
+  - `enable <pvc-namespace>/<pvc> [...] | --all [--dry-run]`: Enable the features and rebuild the object-map for images that are not mounted, attached or mapped
 - `odf operator`:
   - `rook`:
     - `set`: Set the property in the rook-ceph-operator-config configmap.
@@ -58,6 +61,7 @@ Visit docs below for complete details about each command and their flags uses.
 - [purge-osd](docs/purge_osd.md)
 - [mon](docs/mons.md)
 - [maintenance](docs/maintenance.md)
+- [fast-diff](docs/fast-diff.md)
 - [operator](docs/operator.md)
 - [ceph](docs/ceph.md)
 - [rbd](docs/ceph.md#rbd)
