@@ -101,6 +101,8 @@ func baseOut() map[string]string {
 		"info pool1/img1 --format json":    infoNone,
 		"status pool1/img1 --format json":  noWatch,
 		"snap ls pool1/img1 --format json": `[{"name":"s1","namespace":{"type":"user"}},{"name":"trash1","namespace":{"type":"trash"}},{"name":"s2"}]`,
+		"info pool1/img1@s1 --format json": infoAll,
+		"info pool1/img1@s2 --format json": infoAll,
 	}
 }
 
@@ -211,12 +213,16 @@ func TestEnableIsNoopWhenComplete(t *testing.T) {
 	assert.Contains(t, out.String(), "nothing to do")
 }
 
-func TestEnableRebuildsWhenOnlyFlagsInvalid(t *testing.T) {
+func TestEnableRebuildsOnlyInvalidMaps(t *testing.T) {
 	r := &fakeRunner{out: baseOut()}
 	r.out["info pool1/img1 --format json"] = infoBad
+	r.out["info pool1/img1@s2 --format json"] = infoBad
 	r.onCall = func(call string) {
-		if call == "object-map rebuild pool1/img1@s2" {
+		switch call {
+		case "object-map rebuild pool1/img1":
 			r.out["info pool1/img1 --format json"] = infoAll
+		case "object-map rebuild pool1/img1@s2":
+			r.out["info pool1/img1@s2 --format json"] = infoAll
 		}
 	}
 	m, _ := newMgr(r, pv("pv1", "app2", "logs", "img1"))
@@ -224,9 +230,9 @@ func TestEnableRebuildsWhenOnlyFlagsInvalid(t *testing.T) {
 	res, err := m.Enable(context.Background(), EnableOptions{PVCs: []string{"app2/logs"}})
 	require.NoError(t, err)
 	assert.NoError(t, res[0].Err)
+	// s1 is already valid and is left alone.
 	assert.Equal(t, []string{
 		"object-map rebuild pool1/img1",
-		"object-map rebuild pool1/img1@s1",
 		"object-map rebuild pool1/img1@s2",
 	}, r.mutations())
 }
@@ -385,4 +391,49 @@ func TestEnableToleratesFeatureAlreadyEnabled(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoError(t, res[0].Err)
 	assert.Contains(t, r.mutations(), "object-map rebuild pool1/img1")
+}
+
+// A previous run rebuilt HEAD, then failed on a snapshot: HEAD is clean but a
+// snapshot map is still invalid. The next run must finish the snapshot.
+func TestEnableResumesInvalidSnapshotAfterInterruptedRun(t *testing.T) {
+	r := &fakeRunner{out: baseOut()}
+	r.out["info pool1/img1 --format json"] = infoAll
+	r.out["info pool1/img1@s2 --format json"] = infoBad
+	r.onCall = func(call string) {
+		if call == "object-map rebuild pool1/img1@s2" {
+			r.out["info pool1/img1@s2 --format json"] = infoAll
+		}
+	}
+	m, out := newMgr(r, pv("pv1", "app2", "logs", "img1"))
+
+	res, err := m.Enable(context.Background(), EnableOptions{PVCs: []string{"app2/logs"}})
+	require.NoError(t, err)
+	assert.NoError(t, res[0].Err)
+	assert.Equal(t, []string{"object-map rebuild pool1/img1@s2"}, r.mutations())
+	assert.Contains(t, out.String(), "rebuilt object-map (1 snapshots)")
+	assert.NotContains(t, out.String(), "nothing to do")
+}
+
+func TestEnableFailsVerifyWhenSnapshotStillInvalid(t *testing.T) {
+	r := &fakeRunner{out: baseOut()}
+	r.out["info pool1/img1 --format json"] = infoAll
+	r.out["info pool1/img1@s1 --format json"] = infoBad // rebuild does not fix it
+	m, _ := newMgr(r, pv("pv1", "app2", "logs", "img1"))
+
+	res, err := m.Enable(context.Background(), EnableOptions{PVCs: []string{"app2/logs"}})
+	require.NoError(t, err)
+	require.Error(t, res[0].Err)
+	assert.Contains(t, res[0].Err.Error(), "verify: snapshots still have invalid flags: s1")
+}
+
+func TestEnableDryRunReportsInvalidSnapshots(t *testing.T) {
+	r := &fakeRunner{out: baseOut()}
+	r.out["info pool1/img1 --format json"] = infoAll
+	r.out["info pool1/img1@s1 --format json"] = infoBad
+	m, out := newMgr(r, pv("pv1", "app2", "logs", "img1"))
+
+	_, err := m.Enable(context.Background(), EnableOptions{PVCs: []string{"app2/logs"}, DryRun: true})
+	require.NoError(t, err)
+	assert.Empty(t, r.mutations())
+	assert.Contains(t, out.String(), "would rebuild object-map (1 snapshots)")
 }

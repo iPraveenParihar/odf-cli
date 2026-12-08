@@ -404,7 +404,18 @@ func (m *Manager) enableImage(ctx context.Context, img Image, dryRun bool) (stri
 	}
 
 	missing := info.missing()
-	if len(missing) == 0 && !info.hasInvalidFlags() {
+	// Snapshots are inspected even when HEAD looks complete: an earlier run
+	// may have rebuilt HEAD and then failed on a snapshot.
+	snaps, invalidSnaps, err := m.snapshotStates(ctx, img)
+	if err != nil {
+		return "", err
+	}
+	rebuildHead, rebuildSnaps := info.hasInvalidFlags(), invalidSnaps
+	if len(missing) > 0 {
+		// Snapshots taken before the features existed have no usable map.
+		rebuildHead, rebuildSnaps = true, snaps
+	}
+	if len(missing) == 0 && !rebuildHead && len(rebuildSnaps) == 0 {
 		m.printf("%s/%s (%s): all features present, nothing to do\n", img.Namespace, img.PVC, img.Name)
 		return "", nil
 	}
@@ -419,16 +430,11 @@ func (m *Manager) enableImage(ctx context.Context, img Image, dryRun bool) (stri
 	}
 	m.printf("%s/%s (%s): checks passed\n", img.Namespace, img.PVC, img.Name)
 
-	snaps, err := m.snapshots(ctx, img)
-	if err != nil {
-		return "", err
-	}
-
 	if dryRun {
 		for _, f := range missing {
 			m.printf("  would enable %s\n", f)
 		}
-		m.printf("  would rebuild object-map (HEAD + %d snapshots)\n", len(snaps))
+		m.printf("  would rebuild object-map (%s)\n", describeRebuild(rebuildHead, len(rebuildSnaps)))
 		return "", nil
 	}
 
@@ -448,13 +454,15 @@ func (m *Manager) enableImage(ctx context.Context, img Image, dryRun bool) (stri
 		}
 	}
 
-	if reason, err := m.inUseReason(ctx, img); err != nil || reason != "" {
-		return reason, err
+	if rebuildHead {
+		if reason, err := m.inUseReason(ctx, img); err != nil || reason != "" {
+			return reason, err
+		}
+		if _, err := m.Runner.Rbd(ctx, "object-map", "rebuild", img.Spec()); err != nil {
+			return "", fmt.Errorf("rebuild object-map: %w", err)
+		}
 	}
-	if _, err := m.Runner.Rbd(ctx, "object-map", "rebuild", img.Spec()); err != nil {
-		return "", fmt.Errorf("rebuild object-map: %w", err)
-	}
-	for _, snap := range snaps {
+	for _, snap := range rebuildSnaps {
 		if reason, err := m.inUseReason(ctx, img); err != nil || reason != "" {
 			return reason, err
 		}
@@ -462,7 +470,7 @@ func (m *Manager) enableImage(ctx context.Context, img Image, dryRun bool) (stri
 			return "", fmt.Errorf("rebuild object-map of snapshot %s: %w", snap, err)
 		}
 	}
-	m.printf("  rebuilt object-map (HEAD + %d snapshots)\n", len(snaps))
+	m.printf("  rebuilt object-map (%s)\n", describeRebuild(rebuildHead, len(rebuildSnaps)))
 
 	if err := m.verify(ctx, img); err != nil {
 		return "", err
@@ -474,6 +482,37 @@ func (m *Manager) enableImage(ctx context.Context, img Image, dryRun bool) (stri
 // isAlreadyEnabled reports whether rbd failed only because the feature is already enabled.
 func isAlreadyEnabled(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "already enabled")
+}
+
+// describeRebuild renders what a rebuild covers, e.g. "HEAD + 2 snapshots".
+func describeRebuild(head bool, snaps int) string {
+	switch {
+	case head && snaps == 0:
+		return "HEAD"
+	case head:
+		return fmt.Sprintf("HEAD + %d snapshots", snaps)
+	default:
+		return fmt.Sprintf("%d snapshots", snaps)
+	}
+}
+
+// snapshotStates returns the user snapshots of the image and those among them
+// whose object-map or fast-diff is flagged invalid.
+func (m *Manager) snapshotStates(ctx context.Context, img Image) (all, invalid []string, err error) {
+	all, err = m.snapshots(ctx, img)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, snap := range all {
+		var info rbdInfo
+		if err := m.rbdJSON(ctx, &info, "info", img.Spec()+"@"+snap); err != nil {
+			return nil, nil, err
+		}
+		if info.hasInvalidFlags() {
+			invalid = append(invalid, snap)
+		}
+	}
+	return all, invalid, nil
 }
 
 func (m *Manager) snapshots(ctx context.Context, img Image) ([]string, error) {
@@ -501,6 +540,11 @@ func (m *Manager) verify(ctx context.Context, img Image) error {
 	}
 	if info.hasInvalidFlags() {
 		return fmt.Errorf("verify: image still has invalid flags: %s", strings.Join(info.Flags, ","))
+	}
+	if _, invalid, err := m.snapshotStates(ctx, img); err != nil {
+		return fmt.Errorf("verify: %w", err)
+	} else if len(invalid) > 0 {
+		return fmt.Errorf("verify: snapshots still have invalid flags: %s", strings.Join(invalid, ","))
 	}
 	n, err := m.watchers(ctx, img)
 	if err != nil {
